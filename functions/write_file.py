@@ -1,5 +1,6 @@
 import os
 from .utils import validate_path
+from google.genai import types
 
 
 def write_file(working_directory, file_path, content):
@@ -23,3 +24,23 @@ def write_file(working_directory, file_path, content):
     
     except Exception as e:
         return f"Error: {str(e)}"
+
+
+# LLM function declaration schema
+schema_write_file = types.FunctionDeclaration(
+    name="write_file",
+    description="Writes or overwrites a file with provided content (path relative to working directory)",
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "file_path": types.Schema(
+                type=types.Type.STRING,
+                description="Path to the file to write, relative to the working directory",
+            ),
+            "content": types.Schema(
+                type=types.Type.STRING,
+                description="Content to write to the file",
+            ),
+        },
+    ),
+)

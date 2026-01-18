@@ -1,10 +1,11 @@
 import argparse
 import os
+import sys
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 from prompts import system_prompt
-from call_function import available_functions
+from call_function import available_functions, call_function
 
 load_dotenv()
 api_key = os.environ.get("GEMINI_API_KEY")
@@ -21,32 +22,64 @@ args = parser.parse_args()
 
 messages = [types.Content(role="user", parts=[types.Part(text=args.user_prompt)])]
 
-answer = client.models.generate_content(
-    model="gemini-2.5-flash",
-    contents=messages,
-    config=types.GenerateContentConfig(
-        tools=[available_functions], system_instruction=system_prompt
-    ),
-)
-
-if answer.usage_metadata is None:
-    raise ValueError("No answer received from the model.")
-
-
 if args.verbose:
     print(f"User prompt: {args.user_prompt}")
-    print(f"Prompt tokens: {answer.usage_metadata.prompt_token_count}")
-    print(f"Response tokens: {answer.usage_metadata.candidates_token_count}")
 
-# Check for function calls in the response
-if (answer.candidates and 
-    answer.candidates[0].content and 
-    answer.candidates[0].content.parts and 
-    answer.candidates[0].content.parts[0].function_call):
-    for part in answer.candidates[0].content.parts:
-        if part.function_call:
-            function_call = part.function_call
-            args_dict = function_call.args or {}
-            print(f"Calling function: {function_call.name}({args_dict})")
+max_iters = 20
+for _ in range(max_iters):
+    answer = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=messages,
+        config=types.GenerateContentConfig(
+            tools=[available_functions], system_instruction=system_prompt
+        ),
+    )
+
+    if answer.usage_metadata is None:
+        raise ValueError("No answer received from the model.")
+
+    if args.verbose:
+        print(f"Prompt tokens: {answer.usage_metadata.prompt_token_count}")
+        print(f"Response tokens: {answer.usage_metadata.candidates_token_count}")
+
+    # Add all candidates' content to conversation history
+    if answer.candidates:
+        for cand in answer.candidates:
+            if cand.content:
+                messages.append(cand.content)
+
+    # Gather function calls across candidates
+    function_calls = []
+    if answer.candidates:
+        for cand in answer.candidates:
+            if cand.content and cand.content.parts:
+                for part in cand.content.parts:
+                    if part.function_call:
+                        function_calls.append(part.function_call)
+
+    # If no function calls, we have a final response
+    if not function_calls:
+        print(answer.text)
+        break
+
+    # Execute function calls and feed results back into messages
+    function_results = []
+    for fc in function_calls:
+        function_call_result = call_function(fc, verbose=args.verbose)
+
+        if not function_call_result.parts:
+            raise RuntimeError("Function call returned no parts")
+        if not function_call_result.parts[0].function_response:
+            raise RuntimeError("Function call returned no function_response")
+        if function_call_result.parts[0].function_response.response is None:
+            raise RuntimeError("Function call returned empty response payload")
+
+        function_results.append(function_call_result.parts[0])
+
+        if args.verbose:
+            print(f"-> {function_call_result.parts[0].function_response.response}")
+
+    messages.append(types.Content(role="user", parts=function_results))
 else:
-    print(answer.text)
+    print("Reached maximum iterations without a final response.")
+    sys.exit(1)
